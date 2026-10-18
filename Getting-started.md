@@ -11,14 +11,14 @@ complete app with a capture button.
 
 ```yaml
 dependencies:
-  yuv_camera: ^0.0.1
+  yuv_camera: ^0.1.0
   yuv_ffi: ^0.5.2
   camera: ^0.12.1
   # Windows, macOS, and Linux only:
   camera_desktop: ^2.0.0
 ```
 
-`yuv_camera` requires `yuv_ffi: ^0.5.2` and works with `camera` 0.11 and 0.12. You use `yuv_ffi` types such as
+`yuv_camera` requires `yuv_ffi: ^0.5.2` and works with `camera` `>=0.12.1 <0.13.0`. You use `yuv_ffi` types such as
 `YuvImage` with it. `camera_desktop` is not a dependency of `yuv_camera`: your app adds it next to `camera` on desktop
 platforms.
 
@@ -119,6 +119,8 @@ What each part does:
 - `YuvCameraView` needs an initialized `CameraController`. It opens its own frame stream, converts frames into
   `YuvImage`s and draws them through the `yuv_ffi` frame presenter. By default the frame fills the available space and is
   cropped to fit (`fit: YuvFrameFit.cover`).
+- While a native YUV source is active, it owns frame delivery for that controller. Do not also call `startImageStream`,
+  start video recording with `onAvailable`, or subscribe to platform frames directly.
 
 ## Expected result
 
@@ -140,3 +142,10 @@ denied or no camera exists, the screen shows a one-line message instead of a pre
 - [Preview and capture](https://github.com/Anfet/yuv_camera/wiki/Preview-and-capture): capture, switch cameras, dispose in the right order.
 - [Frame processing](https://github.com/Anfet/yuv_camera/wiki/Frame-processing): do something with each frame.
 - [yuv_ffi Getting started](https://github.com/Anfet/yuv_ffi/wiki/Getting-started): what you can do with the images the camera delivers.
+
+## Host context
+
+The examples use `MaterialApp` / `Scaffold` to supply Flutter text direction, text style and theme context.
+Stream failures in `YuvCameraView` and `YuvTransformView` show English `Camera error: ...` text.
+Await `YuvFfi.initialize()` in the isolate before processing, capture or Web image work; initialize each worker isolate too.
+Adding a desktop provider enables discovery but is not evidence of verified physical capture on every desktop.

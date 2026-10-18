@@ -43,23 +43,32 @@ which reports every Windows camera as front. On macOS and Linux the package appl
 
 - Browsers expose the camera only in a secure context: serve the app from `localhost` or over HTTPS, and let the user
   grant the camera permission ([MDN: `getUserMedia`](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)).
-- Frames come from `MediaStreamTrackProcessor`. Where the browser does not provide it, the source reads frames from a canvas
-  instead.
+- Frames require `MediaStreamTrackProcessor` or `HTMLVideoElement.requestVideoFrameCallback`. Where the processor is
+  unavailable, the source reads canvas frames scheduled by `requestVideoFrameCallback`. If neither path is available,
+  the source stops all its tracks and reports `UnsupportedError: Camera frames require MediaStreamTrackProcessor or
+  requestVideoFrameCallback` through `onError`. This prerequisite does not extend the verified browser support below.
 - Web frames arrive as BGRA and are not rotated. Frames from every camera except a back one are mirrored, as in the
   `camera` plugin's own Web preview; a laptop webcam usually has no facing mode, is reported as external and is mirrored too.
+- Native `yuv420` frames with two planes are NV12 (`Y` + interleaved `UV`); three planes are I420 (`Y`, `U`, `V`).
+  One-plane `bgra8888` remains packed. Native row strides are preserved; malformed visible layouts terminate the stream
+  through `onError`. YUV conversion uses BT.601 limited/video range; the package does not detect full-range data or select
+  another color matrix. The iOS NV12 fixture models plugin bytes only; physical NV12 capture (raw frames, drawn preview and capture, front and back cameras) was verified on an iPhone 11 with iOS 18.7.8, without separate portrait, landscape or mirror NV12 runs.
 
 ## What is verified
 
 Backend availability, a successful build and a confirmed physical camera are different things. The checks run directly on
-the maintainer's machines with the scripts in `tool/ci/` (the repository has no hosted CI), and their results are recorded
+the maintainer's machines with the scripts in `tool/ci/` of the Git repository (the pub.dev archive does not include `tool/`;
+the repository has no hosted CI), and their results are recorded
 against exact commits. So far they have confirmed:
 
 | Check | Result |
 | --- | --- |
 | The example's tests | VM coverage includes camera lifecycle, device-check, example navigation, ML Kit input conversion, shape crop, orchestrator and face-screen behavior. Exact test totals are recorded with each gate run. |
-| Native capture integration target | Passed with the fake camera platform, no physical camera: on Windows (Release), a physical Pixel 3 (Android 12, `arm64-v8a`, debug build), Ubuntu 24.04 in a VM, macOS 15.6 (arm64) and the iOS 18.6 simulator. |
+| Native capture integration target | Passed with the fake camera platform, no physical camera: on Windows (Release), a physical Pixel 3 (Android 12, `arm64-v8a`, debug and Release builds), Ubuntu 24.04 in a VM, macOS 15.6 (arm64) and the iOS 18.6 simulator. |
 | iOS 18.6 simulator fixture targets | Capture, shape-crop and BGRA targets pass on fixtures; no camera is involved. |
-| Shape-crop and orchestrator-cycles integration targets | Passed with a physical camera: Windows 10 built-in webcam (Release); Chrome (JavaScript build) on Windows with a physical webcam and no fake device; physical Pixel 3 (Android 12, `arm64-v8a`, debug build); a webcam passed through to an Ubuntu 24.04 VirtualBox guest (not attached directly to the Linux machine); macOS 15.6 (arm64) built-in camera. |
+| Orchestrator-cycles integration target | Passed with a physical camera: Windows 10 built-in webcam (Release); Chrome (JavaScript build) on Windows with a physical webcam and no fake device; physical Pixel 3 (Android 12, `arm64-v8a`, Release build) with `camera` 0.12.1; a webcam passed through to an Ubuntu 24.04 VirtualBox guest (not attached directly to the Linux machine); macOS 15.6 (arm64) built-in camera. |
+| Shape-crop integration target | Passed on the real YUV backend of the platform, without a camera, on the same platforms, devices and modes as the orchestrator-cycles target. |
+| Minimum Android dependency | `camera` 0.11.0+2 / CameraX 0.6.30 produced inconsistent physical Pixel 3 preview results (three failed runs and one passing run) and is outside the package dependency range, now `>=0.12.1 <0.13.0`. Physical Pixel 3 preview is verified with `camera` 0.12.1. |
 | macOS 15.6 preview check | Passed on the built-in camera: two previews, the second continuing after the first is removed, and final close. |
 | Web camera source smoke | Passed in Chrome (JavaScript build) on Windows with a physical webcam. |
 | Web device-choice target | Passed in Chrome (JavaScript build) on a fake media stream with two distinct fake video inputs. This is the only fake-stream result; no physical camera is claimed. |
@@ -67,8 +76,10 @@ against exact commits. So far they have confirmed:
 | iOS observation | The behavior documented on `YuvCameraFrame`: one iPhone, iOS 18.7, front camera, portrait and landscape. |
 
 A build, a passing emulator or a fake-stream target does not prove that a physical camera works on that platform. Other
-platforms, other browsers (including Safari and Firefox), `--wasm` builds, other devices and OS versions are not claimed. The full
-set of required checks runs again before each release.
+platforms, other browsers (including Safari and Firefox), mobile browsers, `--wasm` builds, other devices and OS versions are not claimed.
+The Web evidence is the Windows Chrome JavaScript build served in the default Flutter layout; a custom `assetBase`, a CDN or a
+strict Content-Security-Policy for the `yuv_ffi` WebAssembly module, and static CocoaPods linkage on iOS and macOS (see the
+`yuv_ffi` documentation), have not been verified. Before each release, every listed result is either run again or carried over from an earlier run when the code it covers has not changed.
 
 ## Troubleshooting
 
@@ -96,6 +107,8 @@ set of required checks runs again before each release.
   not initialized. Another message is a failure of the frame stream.
 - Action: pass an initialized controller. After a stream failure open the camera again with a new controller: the source
   that failed has stopped and the view shows the error until it is rebuilt with a new controller.
+  With `YuvCameraOrchestrator`, use `YuvCameraLeaseBuilder`'s Retry action; it drains and disposes the failed controller
+  before opening a replacement. Do not start another native image stream on a controller while a YUV source is active.
 
 ### The preview stutters or freezes while you process frames
 
@@ -134,6 +147,16 @@ set of required checks runs again before each release.
 - Action: install `libgstreamer1.0-dev` and `libgstreamer-plugins-base1.0-dev` (or your distribution's equivalent), then
   build again.
 
+### On Web, `availableCameras()` throws `cameraNotReadable`
+
+- Symptom: in Chrome, `availableCameras()` throws a `CameraException` with the code `cameraNotReadable` before any camera is
+  chosen, so no preview starts. `YuvCameraOrchestrator.acquire()` ends with the same error, which it keeps as its error
+  state instead of hiding it.
+- Check: is a virtual camera registered with the system but not running, for example OBS Virtual Camera while OBS is not
+  providing it? The `camera_web` versions checked list every device and stop at the first one the browser cannot read.
+- Action: start the virtual camera (in OBS, Start Virtual Camera), or turn it off or unregister it so that only working
+  cameras remain, then reload the page. `yuv_camera` does not change how the plugin lists or opens devices.
+
 ### ML Kit gives no results on desktop or Web
 
 - Symptom: the example's face detection does nothing on Windows, macOS, Linux or Web.
@@ -145,3 +168,14 @@ set of required checks runs again before each release.
 - [Getting started](https://github.com/Anfet/yuv_camera/wiki/Getting-started): the first working preview.
 - [Frame processing](https://github.com/Anfet/yuv_camera/wiki/Frame-processing): throttling and heavy work.
 - [yuv_ffi: Platforms and troubleshooting](https://github.com/Anfet/yuv_ffi/wiki/Platforms-and-troubleshooting): initialization, native library and Web module errors.
+
+## Verification boundaries
+
+The package allows Flutter 3.44.0 or later. Flutter 3.44.9 is the officially tested and supported version.
+Earlier Flutter 3.44.x patch releases may work, but have not been verified.
+
+Safari, Firefox and mobile Web are unverified. Custom asset placement, CDN hosting and strict
+CSP for the WASM module, and static CocoaPods linkage, remain unverified.
+Camera Web evidence covers Chrome JavaScript; camera `--wasm` is not claimed. A desktop camera provider does not
+prove physical capture support. Physical iPhone NV12 front/back preview and capture evidence does not establish
+separate NV12 landscape or mirror support.
